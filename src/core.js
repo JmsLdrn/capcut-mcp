@@ -105,6 +105,11 @@ export class CapCutDraft {
     this._tpl = t; return t;
   }
   _mats(key) { this.content.materials[key] = this.content.materials[key] || []; return this.content.materials[key]; }
+  // where a just-added segment landed: index + id of its track, and whether that track was made for it
+  _placed(seg, track, tracksBefore, at, dur) {
+    const trackIndex = this.content.tracks.indexOf(track);
+    return { segmentId: seg.id, endUs: at + dur, trackIndex, trackId: track.id, trackType: track.type, newTrack: trackIndex >= tracksBefore };
+  }
   _nextRender() { let m = -1; for (const tr of this.content.tracks) for (const s of (tr.segments || [])) if ((s.render_index || 0) > m) m = s.render_index; return m + 1; }
 
   // ---------- read ----------
@@ -115,7 +120,7 @@ export class CapCutDraft {
       canvas: c.canvas_config && { w: c.canvas_config.width, h: c.canvas_config.height, ratio: c.canvas_config.ratio },
       locked: fs.existsSync(path.join(this.dir, '.locked')), capcutRunning: capcutRunning(),
       tracks: (c.tracks || []).map((tr, ti) => ({
-        index: ti, type: tr.type, name: tr.name, segments: (tr.segments || []).map(s => {
+        index: ti, id: tr.id, type: tr.type, name: tr.name, segments: (tr.segments || []).map(s => {
           const [, m] = findMat(c, s.material_id);
           return {
             id: s.id, material: m ? (m.material_name || (m.path || '').split(/[\\/]/).pop() || m.type) : null,
@@ -168,6 +173,7 @@ export class CapCutDraft {
     const dur = opts.durUs != null ? opts.durUs : probeDur(file);
     // resolve (and type-check) the target track before touching materials, so a rejected call leaves no orphans
     const at = opts.atUs || 0;
+    const tracksBefore = this.content.tracks.length;
     const track = this._resolveTrack(opts, kind === 'audio' ? 'audio' : 'video', at, dur);
     if (kind === 'audio' && track.type !== 'audio') throw new Error(`track ${this.content.tracks.indexOf(track)} is a ${track.type} track; audio can only go on an audio track`);
     const mat = clone(tpl.mat); mat.id = uid(); mat.path = file.replace(/\\/g, '/'); mat.material_name = path.basename(file);
@@ -189,7 +195,7 @@ export class CapCutDraft {
     seg.track_render_index = opts.trackRenderIndex != null ? opts.trackRenderIndex : (this.content.tracks.indexOf(track));
     track.segments.push(seg);
     this.content.duration = Math.max(this.content.duration || 0, at + dur);
-    return { segmentId: seg.id, endUs: at + dur };
+    return this._placed(seg, track, tracksBefore, at, dur);
   }
   addVideo(file, opts = {}) { return this._addMedia('video', file, opts); }
   addImage(file, opts = {}) { return this._addMedia('image', file, opts); }
@@ -209,6 +215,7 @@ export class CapCutDraft {
       if (opts.textType) throw new Error(`no "${opts.textType}" text template in draft "${this.name}" or template draft "${TEMPLATE_DRAFT}". Available text types: ${available.join(', ') || 'none'}.`);
       throw new Error('no text template found. Set CAPCUT_TEMPLATE_DRAFT to a draft that contains a text layer.');
     }
+    const tracksBefore = this.content.tracks.length;
     const track = this._resolveTrack(opts, 'text');
     if (track.type !== 'text') throw new Error(`track ${this.content.tracks.indexOf(track)} is a ${track.type} track; text can only go on a text track`);
     const mat = clone(tpl.mat); mat.id = uid();
@@ -243,7 +250,7 @@ export class CapCutDraft {
     seg.track_render_index = opts.trackRenderIndex != null ? opts.trackRenderIndex : this.content.tracks.indexOf(track);
     track.segments.push(seg);
     this.content.duration = Math.max(this.content.duration || 0, at + dur);
-    return { segmentId: seg.id, endUs: at + dur };
+    return this._placed(seg, track, tracksBefore, at, dur);
   }
 
   // ---------- edit existing segments ----------

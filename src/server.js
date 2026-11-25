@@ -5,11 +5,12 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { CapCutDraft, cloneDraft, listDrafts, DRAFTS_DIR } from './core.js';
+import { cloneDraft, listDrafts, DRAFTS_DIR } from './core.js';
+import { SessionStore } from './session.js';
 
 const US = 1e6;
-const open = new Map();                       // name -> live CapCutDraft (unsaved edits)
-const get = name => { if (!open.has(name)) open.set(name, new CapCutDraft(name)); return open.get(name); };
+const sessions = new SessionStore();          // name -> live CapCutDraft (unsaved edits)
+const get = name => sessions.get(name);       // editing tools: opens a session on first use
 const ok = obj => ({ content: [{ type: 'text', text: JSON.stringify(obj, null, 2) }] });
 const err = e => ({ content: [{ type: 'text', text: 'ERROR: ' + (e && e.message || e) }], isError: true });
 const wrap = fn => async (a) => { try { return ok(await fn(a)); } catch (e) { return err(e); } };
@@ -33,8 +34,9 @@ const s = new McpServer({ name: 'capcut', version: '0.1.0' });
 
 s.tool('capcut_list_drafts', `List CapCut drafts in ${DRAFTS_DIR} with duration and lock status.`, {}, wrap(async () => ({ draftsDir: DRAFTS_DIR, drafts: listDrafts() })));
 
-s.tool('capcut_read_timeline', 'Read a draft: canvas, fps, tracks and every segment (id, media, times, layer). Read-only.',
-  { draft: z.string() }, wrap(async ({ draft }) => new CapCutDraft(draft).timeline()));
+s.tool('capcut_read_timeline', 'Read a draft: canvas, fps, tracks (index, id) and every segment (id, media, times, layer). Read-only, never opens a session. source "disk" (default) reads the saved draft_content.json, which does NOT include unsaved session edits; source "session" reads the in-memory session (what capcut_validate/capcut_save see) and, if there is no active session, says so instead of loading one. Every result has source, sessionActive and dirty (session has unsaved edits).',
+  { draft: z.string(), source: z.enum(['disk', 'session']).optional().describe('"disk" (default): saved file; "session": in-memory edits, not yet saved') },
+  wrap(async ({ draft, source }) => sessions.read(draft, source || 'disk')));
 
 s.tool('capcut_clone_draft', 'Copy a draft folder to a new name (valid scaffolding). empty:true clears all clips/tracks for a fresh build.',
   { base: z.string(), newName: z.string(), empty: z.boolean().optional() },
@@ -48,7 +50,7 @@ s.tool('capcut_add_image', 'Add an image at a time on a track.',
   { draft: z.string(), file: z.string(), ...placeOpts },
   wrap(async (a) => get(a.draft).addImage(a.file, optsFrom(a))));
 
-s.tool('capcut_add_audio', 'Add an audio clip at a time on a track.',
+s.tool('capcut_add_audio', 'Add an audio clip at a time on a track. Like the other add_* tools, returns segmentId, endUs and where it landed: trackIndex, trackId, trackType, newTrack (true if a track was created for it).',
   { draft: z.string(), file: z.string(), ...placeOpts },
   wrap(async (a) => get(a.draft).addAudio(a.file, optsFrom(a))));
 
@@ -87,15 +89,15 @@ s.tool('capcut_set_props', 'Set transform / opacity / volume / speed / visibilit
 s.tool('capcut_raw_patch', 'Advanced escape hatch: deep-merge a JSON patch into draft_content (undocumented ops). Use with care.',
   { draft: z.string(), patch: z.record(z.any()) }, wrap(async ({ draft, patch }) => get(draft).rawPatch(patch)));
 
-s.tool('capcut_validate', 'Check the (in-session) draft for overlaps, duplicate ids/render_index, missing media.',
-  { draft: z.string() }, wrap(async ({ draft }) => get(draft).validate()));
+s.tool('capcut_validate', 'Check the draft for overlaps, duplicate ids/render_index, missing media. With an active session it checks that in-memory draft (the same one capcut_read_timeline source:"session" shows and capcut_save writes); with none it checks the saved draft on disk without opening a session. The result has source, sessionActive and dirty.',
+  { draft: z.string() }, wrap(async ({ draft }) => sessions.validate(draft)));
 
 s.tool('capcut_save', 'Write session edits to disk: draft_content.json and its Timelines/<timeline id>/ copy, kept identical (backs up .mcpbak, validates). Refuses if CapCut is open unless force:true.',
   { draft: z.string(), force: z.boolean().optional() },
-  wrap(async ({ draft, force }) => { const r = get(draft).save({ force: !!force }); open.delete(draft); return r; }));
+  wrap(async ({ draft, force }) => sessions.save(draft, { force: !!force })));
 
-s.tool('capcut_discard', 'Drop unsaved session edits and reload the draft from disk.',
-  { draft: z.string() }, wrap(async ({ draft }) => { open.delete(draft); return { discarded: draft }; }));
+s.tool('capcut_discard', 'Drop unsaved session edits; the next edit reloads the draft from disk.',
+  { draft: z.string() }, wrap(async ({ draft }) => sessions.discard(draft)));
 
 const transport = new StdioServerTransport();
 await s.connect(transport);

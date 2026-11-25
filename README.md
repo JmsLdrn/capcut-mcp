@@ -41,7 +41,7 @@ Leave the `env` values blank to auto-detect, or fill them in (see **Configure** 
 
 ## Workflow (important)
 1. **Close CapCut** on the draft you want to edit. CapCut autosaves on a timer; writing while it's open gets clobbered. `capcut_save` refuses if CapCut is running or the draft's `.locked` file is present (override with `force: true` only if you know it's safe).
-2. Edits are a **session**: `capcut_add_*` / `capcut_move_*` etc. accumulate in memory. Nothing hits disk until **`capcut_save`**.
+2. Edits are a **session**: `capcut_add_*` / `capcut_move_*` etc. accumulate in memory. Nothing hits disk until **`capcut_save`**. To check unsaved edits, use `capcut_read_timeline` with `source: "session"` (the default `"disk"` shows only what is saved).
 3. `capcut_save` writes `draft_content.json` (+ meta) **atomically** after making a `.mcpbak` backup, and runs `capcut_validate`.
 4. Reopen the draft in CapCut.
 
@@ -51,9 +51,9 @@ All times at the tool boundary are in **seconds** (converted to CapCut's microse
 | Tool | Purpose |
 |---|---|
 | `capcut_list_drafts` | list drafts + duration + lock status |
-| `capcut_read_timeline` | full read: canvas, fps, tracks, every segment |
+| `capcut_read_timeline` | full read: canvas, fps, tracks, every segment. `source: "disk"` (default) = saved file; `source: "session"` = unsaved in-memory edits (never opens a session; says so if there is none). Result includes `source`, `sessionActive`, `dirty` |
 | `capcut_clone_draft` | copy a draft (optionally emptied) for a fresh build |
-| `capcut_add_video / _image / _audio` | place media at a time on a track |
+| `capcut_add_video / _image / _audio` | place media at a time on a track; returns `segmentId`, `endUs`, `trackIndex`, `trackId`, `newTrack` |
 | `capcut_add_text` | text overlay (needs a text template draft) |
 | `capcut_add_track` | new video/audio/text/sticker track |
 | `capcut_move_segment` | change start time / track |
@@ -62,7 +62,7 @@ All times at the tool boundary are in **seconds** (converted to CapCut's microse
 | `capcut_delete_segment` | remove |
 | `capcut_set_props` | scale / position / rotation / opacity / volume / speed / visibility |
 | `capcut_raw_patch` | advanced deep-merge escape hatch for undocumented ops |
-| `capcut_validate` | overlaps, duplicate ids, missing media |
+| `capcut_validate` | overlaps, duplicate ids, missing media — on the active session (same state as `read_timeline source:"session"`), else on disk; result includes `source`, `sessionActive`, `dirty` |
 | `capcut_save` / `capcut_discard` | persist / drop the session |
 
 ## Companion skill
