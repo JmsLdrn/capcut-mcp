@@ -47,12 +47,18 @@ function harvest(content) {
   for (const track of content.tracks || []) {
     if (!t.tracks[track.type]) { const tk = clone(track); tk.segments = []; t.tracks[track.type] = tk; }
     for (const seg of (track.segments || [])) {
-      const [, mat] = findMat(content, seg.material_id);
-      const type = mat && mat.type ? mat.type : track.type;
-      if (t[type]) continue;
+      const [matKey, mat] = findMat(content, seg.material_id);
       if (!mat) continue;
+      const type = mat.type ? mat.type : track.type;
+      // audio materials carry types like "music"/"sound"/"record", so an audio template is keyed by
+      // where the material lives (materials.audios on an audio track), not by mat.type
+      const isAudio = matKey === 'audios' && track.type === 'audio';
+      const needType = !t[type], needAudio = isAudio && !t.audio;
+      if (!needType && !needAudio) continue;
       const refs = (seg.extra_material_refs || []).map(id => { const [k, m] = findMat(content, id); return m ? { k, m: clone(m) } : null; }).filter(Boolean);
-      t[type] = { seg: clone(seg), mat: clone(mat), refs };
+      const entry = () => ({ seg: clone(seg), mat: clone(mat), refs: clone(refs), k: matKey, trackType: track.type });
+      if (needType) t[type] = entry();
+      if (needAudio) t.audio = entry();
     }
   }
   return t;
@@ -90,9 +96,9 @@ export class CapCutDraft {
     if (this._tpl) return this._tpl;
     let t = harvest(this.content);
     // fill any missing segment type from the template draft
-    if (!t.video || !t.text || !t.audio) {
+    if (!t.video || (!t.text && !t.subtitle) || !t.audio) {
       try { const base = JSON.parse(fs.readFileSync(path.join(DRAFTS_DIR, TEMPLATE_DRAFT, 'draft_content.json'), 'utf8')); const bt = harvest(base);
-        for (const k of ['video', 'audio', 'text', 'image']) if (!t[k] && bt[k]) t[k] = bt[k];
+        for (const k of ['video', 'audio', 'text', 'subtitle', 'image']) if (!t[k] && bt[k]) t[k] = bt[k];
         for (const k of Object.keys(bt.tracks)) if (!t.tracks[k]) t.tracks[k] = bt.tracks[k];
       } catch {}
     }
@@ -140,14 +146,28 @@ export class CapCutDraft {
   _addMedia(kind, file, opts) {
     if (!fs.existsSync(file)) throw new Error(`file not found: ${file}`);
     const type = kind === 'audio' ? 'audio' : (kind === 'image' ? 'photo' : 'video');
-    const tplType = kind === 'image' ? (this.templates().image ? 'image' : 'video') : kind;
-    const tpl = this.templates()[tplType] || this.templates().video;
-    if (!tpl) throw new Error(`no ${kind} template available`);
+    let tpl;
+    if (kind === 'audio') {
+      // never fall back to a video template for audio: it would put a video material into materials.audios
+      tpl = this.templates().audio;
+      if (!tpl || tpl.k !== 'audios') throw new Error(`no audio template available: draft "${this.name}" has no audio clip on an audio track, and the template draft "${TEMPLATE_DRAFT}" (CAPCUT_TEMPLATE_DRAFT) has none either. Add an audio clip in CapCut first, or set CAPCUT_TEMPLATE_DRAFT to a draft that has one.`);
+    } else {
+      const tplType = kind === 'image' ? (this.templates().image ? 'image' : 'video') : kind;
+      tpl = this.templates()[tplType] || this.templates().video;
+      if (!tpl) throw new Error(`no ${kind} template available`);
+    }
     const dur = opts.durUs != null ? opts.durUs : probeDur(file);
-    const mat = clone(tpl.mat); mat.id = uid(); mat.path = file.replace(/\\/g, '/'); mat.material_name = path.basename(file); mat.type = type;
+    // resolve (and type-check) the target track before touching materials, so a rejected call leaves no orphans
+    const track = this._resolveTrack(opts, kind === 'audio' ? 'audio' : 'video');
+    if (kind === 'audio' && track.type !== 'audio') throw new Error(`track ${this.content.tracks.indexOf(track)} is a ${track.type} track; audio can only go on an audio track`);
+    const mat = clone(tpl.mat); mat.id = uid(); mat.path = file.replace(/\\/g, '/'); mat.material_name = path.basename(file);
+    // audio keeps the template's own CapCut type (e.g. "music"); "audio" is not a type CapCut writes for audio materials
+    mat.type = kind === 'audio' ? (tpl.mat.type || 'music') : type;
     if (kind !== 'audio') { const { w, h } = probeWH(file); mat.width = w; mat.height = h; }
     mat.duration = kind === 'audio' ? probeDur(file) : (mat.duration || probeDur(file));
     ['local_material_id', 'origin_material_id', 'local_id', 'request_id', 'aigc_history_id', 'aigc_item_id'].forEach(k => { if (k in mat) mat[k] = ''; });
+    // don't let a local file inherit the template's library-track identity (title, music id, category)
+    if (kind === 'audio') { if ('name' in mat) mat.name = path.basename(file); ['music_id', 'category_id', 'category_name'].forEach(k => { if (k in mat) mat[k] = ''; }); }
     const matKey = kind === 'audio' ? 'audios' : (kind === 'image' ? 'videos' : 'videos'); // CapCut stores images in videos[]
     this._mats(matKey).push(mat);
     const refs = tpl.refs.map(({ k, m }) => { const c = clone(m); c.id = uid(); this._mats(k).push(c); return c.id; });
@@ -157,7 +177,6 @@ export class CapCutDraft {
     seg.source_timerange = { start: opts.srcStartUs || 0, duration: dur };
     this._applyProps(seg, opts);
     seg.render_index = this._nextRender();
-    const track = this._resolveTrack(opts, kind === 'audio' ? 'audio' : 'video');
     seg.track_render_index = opts.trackRenderIndex != null ? opts.trackRenderIndex : (this.content.tracks.indexOf(track));
     track.segments.push(seg);
     this.content.duration = Math.max(this.content.duration || 0, at + dur);
@@ -169,16 +188,38 @@ export class CapCutDraft {
 
   // ---------- text ----------
   addText(text, opts = {}) {
-    const tpl = this.templates().text;
-    if (!tpl) throw new Error('no text template found. Set CAPCUT_TEMPLATE_DRAFT to a draft that contains a text layer.');
+    // CapCut text materials are typed "text" (free text) or "subtitle" (captions); pick the template by that type
+    const TEXT_TYPES = ['text', 'subtitle'];
+    if (opts.textType != null && !TEXT_TYPES.includes(opts.textType)) throw new Error(`textType must be one of: ${TEXT_TYPES.join(', ')}`);
+    if (opts.color != null && !/^#?[0-9a-f]{6}$/i.test(opts.color)) throw new Error(`color must be a 6-digit hex like #ffffff (got ${opts.color})`);
+    const tpls = this.templates();
+    const isText = x => x && x.k === 'texts';
+    const available = TEXT_TYPES.filter(k => isText(tpls[k]));
+    const tpl = opts.textType ? tpls[opts.textType] : (tpls.text || tpls.subtitle);
+    if (!isText(tpl)) {
+      if (opts.textType) throw new Error(`no "${opts.textType}" text template in draft "${this.name}" or template draft "${TEMPLATE_DRAFT}". Available text types: ${available.join(', ') || 'none'}.`);
+      throw new Error('no text template found. Set CAPCUT_TEMPLATE_DRAFT to a draft that contains a text layer.');
+    }
+    const track = this._resolveTrack(opts, 'text');
+    if (track.type !== 'text') throw new Error(`track ${this.content.tracks.indexOf(track)} is a ${track.type} track; text can only go on a text track`);
     const mat = clone(tpl.mat); mat.id = uid();
     try {
       const content = JSON.parse(mat.content);
       content.text = text;
       if (content.styles && content.styles[0]) {
-        content.styles[0].range = [0, text.length];
-        if (opts.color) content.styles[0].fill = { content: { solid: { color: hexToRgb(opts.color) } } };
-        if (opts.fontSize) content.styles[0].size = opts.fontSize;
+        // keep the template's first style (font, shadow, stroke, ...) and stretch it over the new text;
+        // other styles covered character ranges of the old text and would point past the new one
+        const st = content.styles[0];
+        content.styles = [st];
+        st.range = [0, text.length];
+        if (opts.color) {
+          // change only the colour; keep the rest of the fill (render_type, alpha, ...)
+          st.fill = st.fill || {}; st.fill.content = st.fill.content || {};
+          st.fill.content.render_type = 'solid';
+          st.fill.content.solid = { ...(st.fill.content.solid || {}), color: hexToRgb(opts.color) };
+          if ('text_color' in mat) mat.text_color = '#' + opts.color.replace('#', '').toUpperCase();
+        }
+        if (opts.fontSize) { st.size = opts.fontSize; if ('font_size' in mat) mat.font_size = opts.fontSize; }
       }
       mat.content = JSON.stringify(content);
     } catch { mat.content = JSON.stringify({ text, styles: [{ range: [0, text.length], size: opts.fontSize || 15, fill: { content: { solid: { color: hexToRgb(opts.color || '#ffffff') } } } }] }); }
@@ -190,7 +231,6 @@ export class CapCutDraft {
     seg.source_timerange = { start: 0, duration: dur };
     this._applyProps(seg, opts);
     seg.render_index = this._nextRender();
-    const track = this._resolveTrack(opts, 'text');
     seg.track_render_index = opts.trackRenderIndex != null ? opts.trackRenderIndex : this.content.tracks.indexOf(track);
     track.segments.push(seg);
     this.content.duration = Math.max(this.content.duration || 0, at + dur);
@@ -286,18 +326,51 @@ export class CapCutDraft {
 }
 
 // clone a whole draft folder to a new name (valid scaffolding), optionally emptied
+// clone a whole draft folder (files AND subfolders such as Timelines/, Resources/) to a new name,
+// then give the copy its own identity in draft_meta_info.json so CapCut doesn't confuse it with the base.
+// The timeline id (draft_content.id == Timelines/<id>/ == Timelines/project.json main_timeline_id) is
+// scoped to the draft folder and is kept as-is so those references stay consistent.
 export function cloneDraft(base, newName, { empty = false } = {}) {
+  if (typeof newName !== 'string' || !newName.trim() || newName !== path.basename(newName) || newName === '.' || newName === '..' || /[\\/:*?"<>|]/.test(newName))
+    throw new Error(`invalid draft name: ${JSON.stringify(newName)} (must be a plain folder name)`);
   const src = path.join(DRAFTS_DIR, base), dst = path.join(DRAFTS_DIR, newName);
   if (!fs.existsSync(path.join(src, 'draft_content.json'))) throw new Error(`base draft not found: ${base}`);
   if (fs.existsSync(dst)) throw new Error(`draft already exists: ${newName}`);
-  fs.mkdirSync(dst, { recursive: true });
-  for (const fn of fs.readdirSync(src)) { const s = path.join(src, fn); try { if (fs.statSync(s).isFile()) fs.copyFileSync(s, path.join(dst, fn)); } catch {} }
-  if (empty) {
-    const d = new CapCutDraft(newName);
-    for (const k of Object.keys(d.content.materials)) if (Array.isArray(d.content.materials[k])) d.content.materials[k] = [];
-    for (const tr of d.content.tracks) tr.segments = [];
-    d.content.duration = 0; d.content.id = uid(); d.content.name = newName;
-    fs.writeFileSync(path.join(dst, 'draft_content.json'), JSON.stringify(d.content));
+  try {
+    // recursive copy; skip CapCut's open-project lock and this tool's own backups/temp files
+    const skip = new Set(['.locked']);
+    fs.cpSync(src, dst, { recursive: true, errorOnExist: true, force: false,
+      filter: s => { const b = path.basename(s); return !(skip.has(b) || b.endsWith('.mcpbak') || (b.endsWith('.tmp') && b.startsWith('draft_'))); } });
+
+    const contentPath = path.join(dst, 'draft_content.json');
+    const content = JSON.parse(fs.readFileSync(contentPath, 'utf8'));
+    if (empty) {
+      for (const k of Object.keys(content.materials || {})) if (Array.isArray(content.materials[k])) content.materials[k] = [];
+      for (const tr of content.tracks || []) tr.segments = [];
+      content.duration = 0; content.name = newName;
+      const out = JSON.stringify(content);
+      fs.writeFileSync(contentPath, out);
+      // CapCut keeps a copy of the main timeline under Timelines/<timeline id>/; keep it in sync
+      const tlPath = path.join(dst, 'Timelines', String(content.id || ''), 'draft_content.json');
+      if (content.id && fs.existsSync(tlPath)) fs.writeFileSync(tlPath, out);
+    }
+
+    const metaPath = path.join(dst, 'draft_meta_info.json');
+    if (fs.existsSync(metaPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      const nowUs = Date.now() * 1000;
+      meta.draft_name = newName;
+      meta.draft_id = uid();
+      meta.draft_fold_path = dst.replace(/\\/g, '/');
+      if ('draft_root_path' in meta) meta.draft_root_path = DRAFTS_DIR.replace(/\\/g, '/');
+      if ('tm_draft_create' in meta) meta.tm_draft_create = nowUs;
+      if ('tm_draft_modified' in meta) meta.tm_draft_modified = nowUs;
+      fs.writeFileSync(metaPath, JSON.stringify(meta));
+    }
+  } catch (e) {
+    // only ever removes the folder this call just created (it did not exist before)
+    try { fs.rmSync(dst, { recursive: true, force: true }); } catch {}
+    throw new Error(`clone failed, partial copy removed: ${e.message}`);
   }
   return { created: newName, dir: dst };
 }

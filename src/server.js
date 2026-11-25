@@ -52,11 +52,12 @@ s.tool('capcut_add_audio', 'Add an audio clip at a time on a track.',
   { draft: z.string(), file: z.string(), ...placeOpts },
   wrap(async (a) => get(a.draft).addAudio(a.file, optsFrom(a))));
 
-s.tool('capcut_add_text', 'Add a text overlay. Requires a text template (a draft with a text layer; see CAPCUT_TEMPLATE_DRAFT).',
+s.tool('capcut_add_text', 'Add a text overlay, cloned from an existing text of the chosen type (keeps its font, shadow, stroke and animations). Requires a text template (a draft with a text layer; see CAPCUT_TEMPLATE_DRAFT).',
   { draft: z.string(), text: z.string(), atSec: z.number(), durSec: z.number().optional(),
+    textType: z.enum(['text', 'subtitle']).optional().describe('template kind: "text" (free text) or "subtitle" (caption). Default: text, else subtitle'),
     fontSize: z.number().optional(), color: z.string().optional().describe('hex e.g. #ffffff'),
     posX: z.number().optional(), posY: z.number().optional(), trackIndex: z.number().int().optional() },
-  wrap(async (a) => get(a.draft).addText(a.text, { atUs: sec(a.atSec), durUs: sec(a.durSec), fontSize: a.fontSize, color: a.color, posX: a.posX, posY: a.posY, trackIndex: a.trackIndex })));
+  wrap(async (a) => get(a.draft).addText(a.text, { atUs: sec(a.atSec), durUs: sec(a.durSec), textType: a.textType, fontSize: a.fontSize, color: a.color, posX: a.posX, posY: a.posY, trackIndex: a.trackIndex })));
 
 s.tool('capcut_add_track', 'Add a new track (video | audio | text | sticker).',
   { draft: z.string(), type: z.enum(['video', 'audio', 'text', 'sticker']).optional(), name: z.string().optional() },
