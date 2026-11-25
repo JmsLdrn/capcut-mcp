@@ -191,7 +191,8 @@ export class CapCutDraft {
     seg.target_timerange = { start: at, duration: dur };
     seg.source_timerange = { start: opts.srcStartUs || 0, duration: dur };
     this._applyProps(seg, opts);
-    seg.render_index = this._nextRender();
+    // render_index is the layer order of drawn things; audio is mixed, not stacked, and CapCut writes 0 for it
+    seg.render_index = kind === 'audio' ? 0 : this._nextRender();
     seg.track_render_index = opts.trackRenderIndex != null ? opts.trackRenderIndex : (this.content.tracks.indexOf(track));
     track.segments.push(seg);
     this.content.duration = Math.max(this.content.duration || 0, at + dur);
@@ -279,7 +280,9 @@ export class CapCutDraft {
     s.target_timerange.duration = left; s.source_timerange.duration = left;
     right.target_timerange = { start: atUs, duration: d - left };
     right.source_timerange = { start: (s.source_timerange.start || 0) + left, duration: d - left };
-    right.render_index = this._nextRender();
+    // audio halves both stay at render_index 0 (CapCut's value for audio); visual halves get a fresh layer
+    if (tr.type === 'audio') { s.render_index = 0; right.render_index = 0; }
+    else right.render_index = this._nextRender();
     tr.segments.push(right);
     return { left: segId, right: right.id };
   }
