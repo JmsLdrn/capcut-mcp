@@ -294,10 +294,14 @@ export class CapCutDraft {
     for (const k of Object.keys(c.materials || {})) if (Array.isArray(c.materials[k])) for (const m of c.materials[k]) { if (ids.has(m.id)) dupMat++; ids.add(m.id); }
     if (dupMat) issues.push(`${dupMat} duplicate material id(s)`);
     let overlaps = 0;
-    const ris = new Map();                                   // render_index -> [ {start,end} ] across all tracks
+    // render_index -> [ {start,end} ] across all VISUAL tracks. render_index is the compositing (layer) order,
+    // which only means something for things that are drawn. Audio is mixed, not stacked, so audio segments are
+    // left out entirely: audio x visual pairs are meaningless (CapCut itself writes render_index 0 for both the
+    // main video clips and an audio clip under them), and audio x audio pairs have no "on top" either.
+    const ris = new Map();
     for (const tr of c.tracks) {
       const ss = [...(tr.segments || [])].sort((a, b) => a.target_timerange.start - b.target_timerange.start);
-      for (const s of ss) { const e = { a: s.target_timerange.start, b: s.target_timerange.start + s.target_timerange.duration }; (ris.get(s.render_index) || ris.set(s.render_index, []).get(s.render_index)).push(e); }
+      if (tr.type !== 'audio') for (const s of ss) { const e = { a: s.target_timerange.start, b: s.target_timerange.start + s.target_timerange.duration }; (ris.get(s.render_index) || ris.set(s.render_index, []).get(s.render_index)).push(e); }
       for (let i = 1; i < ss.length; i++) if (ss[i].target_timerange.start < ss[i - 1].target_timerange.start + ss[i - 1].target_timerange.duration) overlaps++;
     }
     // a duplicate render_index only matters if those two segments actually overlap in time
