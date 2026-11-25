@@ -135,10 +135,19 @@ export class CapCutDraft {
     this.content.tracks.push(tk);
     return this.content.tracks.length - 1;
   }
-  _resolveTrack(opts, type) {
+  // An explicit trackIndex/trackId is always honoured. Otherwise, when the time range [startUs, startUs+durUs)
+  // is given, pick the first track of `type` with nothing in that range (segments that merely touch it are fine),
+  // and make a new track if every one is busy, so an implicit placement never overlaps an existing segment.
+  // Without a range, fall back to the first track of `type`.
+  _resolveTrack(opts, type, startUs, durUs) {
     if (opts.trackIndex != null) { const tr = this.content.tracks[opts.trackIndex]; if (!tr) throw new Error(`no track at index ${opts.trackIndex}`); return tr; }
     if (opts.trackId) { const tr = this.content.tracks.find(t => t.id === opts.trackId); if (!tr) throw new Error(`no track ${opts.trackId}`); return tr; }
-    let tr = this.content.tracks.find(t => t.type === type); if (tr) return tr;
+    const hasRange = startUs != null && durUs != null;
+    const free = t => !hasRange || !(t.segments || []).some(s => {
+      const a = s.target_timerange.start, b = a + s.target_timerange.duration;
+      return a < startUs + durUs && startUs < b;
+    });
+    const tr = this.content.tracks.find(t => t.type === type && free(t)); if (tr) return tr;
     return this.content.tracks[this.addTrack(type)];
   }
 
@@ -158,7 +167,8 @@ export class CapCutDraft {
     }
     const dur = opts.durUs != null ? opts.durUs : probeDur(file);
     // resolve (and type-check) the target track before touching materials, so a rejected call leaves no orphans
-    const track = this._resolveTrack(opts, kind === 'audio' ? 'audio' : 'video');
+    const at = opts.atUs || 0;
+    const track = this._resolveTrack(opts, kind === 'audio' ? 'audio' : 'video', at, dur);
     if (kind === 'audio' && track.type !== 'audio') throw new Error(`track ${this.content.tracks.indexOf(track)} is a ${track.type} track; audio can only go on an audio track`);
     const mat = clone(tpl.mat); mat.id = uid(); mat.path = file.replace(/\\/g, '/'); mat.material_name = path.basename(file);
     // audio keeps the template's own CapCut type (e.g. "music"); "audio" is not a type CapCut writes for audio materials
@@ -172,7 +182,6 @@ export class CapCutDraft {
     this._mats(matKey).push(mat);
     const refs = tpl.refs.map(({ k, m }) => { const c = clone(m); c.id = uid(); this._mats(k).push(c); return c.id; });
     const seg = clone(tpl.seg); seg.id = uid(); seg.material_id = mat.id; seg.extra_material_refs = refs;
-    const at = opts.atUs || 0;
     seg.target_timerange = { start: at, duration: dur };
     seg.source_timerange = { start: opts.srcStartUs || 0, duration: dur };
     this._applyProps(seg, opts);

@@ -20,7 +20,7 @@ const placeOpts = {
   atSec: z.number().describe('start time on the timeline, seconds'),
   durSec: z.number().optional().describe('duration (default: full media length)'),
   srcStartSec: z.number().optional().describe('in-point inside the source file, seconds'),
-  trackIndex: z.number().int().optional().describe('target track (index in the tracks list); a new track is made if omitted'),
+  trackIndex: z.number().int().optional().describe('target track (index in the tracks list), always honoured. If omitted: the first track of the right type (audio for add_audio, video for add_video/add_image) that is free over [atSec, atSec+duration] is used, and a new track is made if none is'),
   trackRenderIndex: z.number().int().optional().describe('layer order; higher = on top'),
   scale: z.number().optional(), posX: z.number().optional(), posY: z.number().optional(),
   rotation: z.number().optional(), opacity: z.number().optional(), volume: z.number().optional(), speed: z.number().optional(),
