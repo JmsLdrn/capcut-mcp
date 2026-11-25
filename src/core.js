@@ -318,10 +318,33 @@ export class CapCutDraft {
     }
     const v = this.validate();
     const cPath = path.join(this.dir, 'draft_content.json');
+    // CapCut keeps an identical copy of the timeline at Timelines/<timeline id>/draft_content.json;
+    // write both so CapCut can't load the stale copy. Only an existing copy is updated (never created).
+    const tlPath = this.content.id ? path.join(this.dir, 'Timelines', String(this.content.id), 'draft_content.json') : null;
+    const hasTl = !!tlPath && fs.existsSync(tlPath);
+    let tlWasInSync = null;
+    const prevMain = hasTl ? fs.readFileSync(cPath) : null;   // in-memory rollback source for the main file
+    if (hasTl) { try { tlWasInSync = fs.readFileSync(tlPath).equals(prevMain); } catch { tlWasInSync = false; } }
     try { fs.copyFileSync(cPath, cPath + '.mcpbak'); } catch {}
-    const tmp = cPath + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(this.content)); fs.renameSync(tmp, cPath);
+    if (hasTl) fs.copyFileSync(tlPath, tlPath + '.mcpbak');   // must succeed: it is the rollback source for the copy
+    const out = JSON.stringify(this.content);
+    // stage both temp files first, then swap them in, so the two copies differ for as short a time as possible
+    const tmp = cPath + '.tmp', tlTmp = hasTl ? tlPath + '.tmp' : null;
+    try { fs.writeFileSync(tmp, out); if (hasTl) fs.writeFileSync(tlTmp, out); }
+    catch (e) { for (const f of [tmp, tlTmp]) if (f) try { fs.rmSync(f, { force: true }); } catch {} throw e; }
+    fs.renameSync(tmp, cPath);
+    if (hasTl) {
+      try { fs.renameSync(tlTmp, tlPath); }
+      catch (e) {
+        // the copy could not be replaced: put the main file back so the two stay identical
+        try { fs.rmSync(tlTmp, { force: true }); } catch {}
+        let restored = false; try { const rt = cPath + '.tmp'; fs.writeFileSync(rt, prevMain); fs.renameSync(rt, cPath); restored = true; } catch {}
+        throw new Error(`could not update the timeline copy ${tlPath} (${e.message}); ${restored ? 'draft_content.json was restored to its previous content, nothing was saved' : 'WARNING: draft_content.json could NOT be restored; restore it from draft_content.json.mcpbak'}`);
+      }
+    }
     if (this.meta) { try { fs.copyFileSync(this.metaPath, this.metaPath + '.mcpbak'); } catch {} const mt = this.metaPath + '.tmp'; fs.writeFileSync(mt, JSON.stringify(this.meta)); fs.renameSync(mt, this.metaPath); }
-    return { saved: this.name, durationSec: +(this.content.duration / US).toFixed(3), validation: v };
+    return { saved: this.name, durationSec: +(this.content.duration / US).toFixed(3), validation: v,
+      timelineCopy: hasTl ? { path: tlPath, updated: true, wasInSyncBeforeSave: tlWasInSync } : { updated: false, reason: 'no Timelines/<timeline id>/draft_content.json in this draft' } };
   }
 }
 

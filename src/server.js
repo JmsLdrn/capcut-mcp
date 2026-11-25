@@ -90,7 +90,7 @@ s.tool('capcut_raw_patch', 'Advanced escape hatch: deep-merge a JSON patch into 
 s.tool('capcut_validate', 'Check the (in-session) draft for overlaps, duplicate ids/render_index, missing media.',
   { draft: z.string() }, wrap(async ({ draft }) => get(draft).validate()));
 
-s.tool('capcut_save', 'Write session edits to disk (backs up .mcpbak, validates). Refuses if CapCut is open unless force:true.',
+s.tool('capcut_save', 'Write session edits to disk: draft_content.json and its Timelines/<timeline id>/ copy, kept identical (backs up .mcpbak, validates). Refuses if CapCut is open unless force:true.',
   { draft: z.string(), force: z.boolean().optional() },
   wrap(async ({ draft, force }) => { const r = get(draft).save({ force: !!force }); open.delete(draft); return r; }));
 
