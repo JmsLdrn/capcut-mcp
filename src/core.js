@@ -23,7 +23,25 @@ export const DRAFTS_DIR =
 const TEMPLATE_DRAFT = process.env.CAPCUT_TEMPLATE_DRAFT || '0723';
 
 const uid = () => crypto.randomUUID().toUpperCase();
-const clone = o => JSON.parse(JSON.stringify(o));
+// ---- lossless JSON ----
+// CapCut writes int64 ids (e.g. draft_meta_info.json tm_draft_cloud_entry_id / _space_id / _user_id, 19 digits).
+// Plain JSON.parse turns every number into a double, which is exact only up to 2^53-1, so a read + rewrite
+// would silently round them (7712131147106353684 -> 7712131147106354000). parseJson keeps any integer outside
+// the safe range as JSON.rawJSON(<original text>), which JSON.stringify writes back byte for byte. Such a value
+// is a frozen object, not a number: it must be passed through, never used in arithmetic.
+const LOSSLESS_JSON = (() => {
+  if (typeof JSON.rawJSON !== 'function' || typeof JSON.isRawJSON !== 'function') return false;
+  let src; try { JSON.parse('1', (k, v, ctx) => { src = ctx && ctx.source; return v; }); } catch { return false; }
+  return src === '1';
+})();
+const INT_TEXT = /^-?\d+$/;
+export function parseJson(text) {
+  // refuse rather than round: without these APIs a rewrite would corrupt the ids
+  if (!LOSSLESS_JSON) throw new Error(`this Node.js (${process.version}) lacks JSON.rawJSON / JSON.parse source text access; Node >= 22 is required to read CapCut JSON without losing precision`);
+  return JSON.parse(text, (k, v, ctx) =>
+    (typeof v === 'number' && !Number.isSafeInteger(v) && ctx && INT_TEXT.test(ctx.source)) ? JSON.rawJSON(ctx.source) : v);
+}
+export const cloneJson = o => parseJson(JSON.stringify(o));
 const US = 1e6;
 
 function probeDur(file) {
@@ -45,7 +63,7 @@ function findMat(content, id) {
 function harvest(content) {
   const t = { tracks: {} };
   for (const track of content.tracks || []) {
-    if (!t.tracks[track.type]) { const tk = clone(track); tk.segments = []; t.tracks[track.type] = tk; }
+    if (!t.tracks[track.type]) { const tk = cloneJson(track); tk.segments = []; t.tracks[track.type] = tk; }
     for (const seg of (track.segments || [])) {
       const [matKey, mat] = findMat(content, seg.material_id);
       if (!mat) continue;
@@ -55,8 +73,8 @@ function harvest(content) {
       const isAudio = matKey === 'audios' && track.type === 'audio';
       const needType = !t[type], needAudio = isAudio && !t.audio;
       if (!needType && !needAudio) continue;
-      const refs = (seg.extra_material_refs || []).map(id => { const [k, m] = findMat(content, id); return m ? { k, m: clone(m) } : null; }).filter(Boolean);
-      const entry = () => ({ seg: clone(seg), mat: clone(mat), refs: clone(refs), k: matKey, trackType: track.type });
+      const refs = (seg.extra_material_refs || []).map(id => { const [k, m] = findMat(content, id); return m ? { k, m: cloneJson(m) } : null; }).filter(Boolean);
+      const entry = () => ({ seg: cloneJson(seg), mat: cloneJson(mat), refs: cloneJson(refs), k: matKey, trackType: track.type });
       if (needType) t[type] = entry();
       if (needAudio) t.audio = entry();
     }
@@ -87,9 +105,11 @@ export class CapCutDraft {
     this.name = name;
     this.dir = path.join(DRAFTS_DIR, name);
     if (!fs.existsSync(path.join(this.dir, 'draft_content.json'))) throw new Error(`draft not found: ${name} (in ${DRAFTS_DIR})`);
-    this.content = JSON.parse(fs.readFileSync(path.join(this.dir, 'draft_content.json'), 'utf8'));
+    this.content = parseJson(fs.readFileSync(path.join(this.dir, 'draft_content.json'), 'utf8'));
     this.metaPath = path.join(this.dir, 'draft_meta_info.json');
-    this.meta = fs.existsSync(this.metaPath) ? JSON.parse(fs.readFileSync(this.metaPath, 'utf8')) : null;
+    this.meta = fs.existsSync(this.metaPath) ? parseJson(fs.readFileSync(this.metaPath, 'utf8')) : null;
+    // what the meta looked like when loaded: save() rewrites draft_meta_info.json only if it changed
+    this._metaLoaded = this.meta ? JSON.stringify(this.meta) : null;
     this._tpl = null;
   }
   templates() {
@@ -97,7 +117,7 @@ export class CapCutDraft {
     let t = harvest(this.content);
     // fill any missing segment type from the template draft
     if (!t.video || (!t.text && !t.subtitle) || !t.audio) {
-      try { const base = JSON.parse(fs.readFileSync(path.join(DRAFTS_DIR, TEMPLATE_DRAFT, 'draft_content.json'), 'utf8')); const bt = harvest(base);
+      try { const base = parseJson(fs.readFileSync(path.join(DRAFTS_DIR, TEMPLATE_DRAFT, 'draft_content.json'), 'utf8')); const bt = harvest(base);
         for (const k of ['video', 'audio', 'text', 'subtitle', 'image']) if (!t[k] && bt[k]) t[k] = bt[k];
         for (const k of Object.keys(bt.tracks)) if (!t.tracks[k]) t.tracks[k] = bt.tracks[k];
       } catch {}
@@ -136,7 +156,7 @@ export class CapCutDraft {
   addTrack(type = 'video', name) {
     const tpl = this.templates().tracks[type] || this.templates().tracks.video;
     if (!tpl) throw new Error(`no track template for type ${type}`);
-    const tk = clone(tpl); tk.id = uid(); tk.segments = []; tk.name = name || `${type} track`; tk.is_default_name = false;
+    const tk = cloneJson(tpl); tk.id = uid(); tk.segments = []; tk.name = name || `${type} track`; tk.is_default_name = false;
     this.content.tracks.push(tk);
     return this.content.tracks.length - 1;
   }
@@ -176,7 +196,7 @@ export class CapCutDraft {
     const tracksBefore = this.content.tracks.length;
     const track = this._resolveTrack(opts, kind === 'audio' ? 'audio' : 'video', at, dur);
     if (kind === 'audio' && track.type !== 'audio') throw new Error(`track ${this.content.tracks.indexOf(track)} is a ${track.type} track; audio can only go on an audio track`);
-    const mat = clone(tpl.mat); mat.id = uid(); mat.path = file.replace(/\\/g, '/'); mat.material_name = path.basename(file);
+    const mat = cloneJson(tpl.mat); mat.id = uid(); mat.path = file.replace(/\\/g, '/'); mat.material_name = path.basename(file);
     // audio keeps the template's own CapCut type (e.g. "music"); "audio" is not a type CapCut writes for audio materials
     mat.type = kind === 'audio' ? (tpl.mat.type || 'music') : type;
     if (kind !== 'audio') { const { w, h } = probeWH(file); mat.width = w; mat.height = h; }
@@ -186,8 +206,8 @@ export class CapCutDraft {
     if (kind === 'audio') { if ('name' in mat) mat.name = path.basename(file); ['music_id', 'category_id', 'category_name'].forEach(k => { if (k in mat) mat[k] = ''; }); }
     const matKey = kind === 'audio' ? 'audios' : (kind === 'image' ? 'videos' : 'videos'); // CapCut stores images in videos[]
     this._mats(matKey).push(mat);
-    const refs = tpl.refs.map(({ k, m }) => { const c = clone(m); c.id = uid(); this._mats(k).push(c); return c.id; });
-    const seg = clone(tpl.seg); seg.id = uid(); seg.material_id = mat.id; seg.extra_material_refs = refs;
+    const refs = tpl.refs.map(({ k, m }) => { const c = cloneJson(m); c.id = uid(); this._mats(k).push(c); return c.id; });
+    const seg = cloneJson(tpl.seg); seg.id = uid(); seg.material_id = mat.id; seg.extra_material_refs = refs;
     seg.target_timerange = { start: at, duration: dur };
     seg.source_timerange = { start: opts.srcStartUs || 0, duration: dur };
     this._applyProps(seg, opts);
@@ -219,7 +239,7 @@ export class CapCutDraft {
     const tracksBefore = this.content.tracks.length;
     const track = this._resolveTrack(opts, 'text');
     if (track.type !== 'text') throw new Error(`track ${this.content.tracks.indexOf(track)} is a ${track.type} track; text can only go on a text track`);
-    const mat = clone(tpl.mat); mat.id = uid();
+    const mat = cloneJson(tpl.mat); mat.id = uid();
     try {
       const content = JSON.parse(mat.content);
       content.text = text;
@@ -241,8 +261,8 @@ export class CapCutDraft {
       mat.content = JSON.stringify(content);
     } catch { mat.content = JSON.stringify({ text, styles: [{ range: [0, text.length], size: opts.fontSize || 15, fill: { content: { solid: { color: hexToRgb(opts.color || '#ffffff') } } } }] }); }
     this._mats('texts').push(mat);
-    const refs = tpl.refs.map(({ k, m }) => { const c = clone(m); c.id = uid(); this._mats(k).push(c); return c.id; });
-    const seg = clone(tpl.seg); seg.id = uid(); seg.material_id = mat.id; seg.extra_material_refs = refs;
+    const refs = tpl.refs.map(({ k, m }) => { const c = cloneJson(m); c.id = uid(); this._mats(k).push(c); return c.id; });
+    const seg = cloneJson(tpl.seg); seg.id = uid(); seg.material_id = mat.id; seg.extra_material_refs = refs;
     const at = opts.atUs || 0, dur = opts.durUs || 3 * US;
     seg.target_timerange = { start: at, duration: dur };
     seg.source_timerange = { start: 0, duration: dur };
@@ -274,9 +294,9 @@ export class CapCutDraft {
     const t0 = s.target_timerange.start, d = s.target_timerange.duration;
     if (atUs <= t0 || atUs >= t0 + d) throw new Error('split point must be inside the segment');
     const left = atUs - t0;
-    const right = clone(s); right.id = uid();
+    const right = cloneJson(s); right.id = uid();
     // clone extra_material_refs so the two halves don't share state
-    right.extra_material_refs = (s.extra_material_refs || []).map(id => { const [k, m] = findMat(this.content, id); if (!m) return id; const c = clone(m); c.id = uid(); this._mats(k).push(c); return c.id; });
+    right.extra_material_refs = (s.extra_material_refs || []).map(id => { const [k, m] = findMat(this.content, id); if (!m) return id; const c = cloneJson(m); c.id = uid(); this._mats(k).push(c); return c.id; });
     s.target_timerange.duration = left; s.source_timerange.duration = left;
     right.target_timerange = { start: atUs, duration: d - left };
     right.source_timerange = { start: (s.source_timerange.start || 0) + left, duration: d - left };
@@ -365,7 +385,14 @@ export class CapCutDraft {
         throw new Error(`could not update the timeline copy ${tlPath} (${e.message}); ${restored ? 'draft_content.json was restored to its previous content, nothing was saved' : 'WARNING: draft_content.json could NOT be restored; restore it from draft_content.json.mcpbak'}`);
       }
     }
-    if (this.meta) { try { fs.copyFileSync(this.metaPath, this.metaPath + '.mcpbak'); } catch {} const mt = this.metaPath + '.tmp'; fs.writeFileSync(mt, JSON.stringify(this.meta)); fs.renameSync(mt, this.metaPath); }
+    // draft_meta_info.json is left alone unless something changed it in memory (no tool does today):
+    // rewriting it unchanged could only alter its bytes
+    const metaOut = this.meta ? JSON.stringify(this.meta) : null;
+    if (metaOut !== null && metaOut !== this._metaLoaded) {
+      try { fs.copyFileSync(this.metaPath, this.metaPath + '.mcpbak'); } catch {}
+      const mt = this.metaPath + '.tmp'; fs.writeFileSync(mt, metaOut); fs.renameSync(mt, this.metaPath);
+      this._metaLoaded = metaOut;
+    }
     return { saved: this.name, durationSec: +(this.content.duration / US).toFixed(3), validation: v,
       timelineCopy: hasTl ? { path: tlPath, updated: true, wasInSyncBeforeSave: tlWasInSync } : { updated: false, reason: 'no Timelines/<timeline id>/draft_content.json in this draft' } };
   }
@@ -389,7 +416,7 @@ export function cloneDraft(base, newName, { empty = false } = {}) {
       filter: s => { const b = path.basename(s); return !(skip.has(b) || b.endsWith('.mcpbak') || (b.endsWith('.tmp') && b.startsWith('draft_'))); } });
 
     const contentPath = path.join(dst, 'draft_content.json');
-    const content = JSON.parse(fs.readFileSync(contentPath, 'utf8'));
+    const content = parseJson(fs.readFileSync(contentPath, 'utf8'));
     if (empty) {
       for (const k of Object.keys(content.materials || {})) if (Array.isArray(content.materials[k])) content.materials[k] = [];
       for (const tr of content.tracks || []) tr.segments = [];
@@ -403,7 +430,8 @@ export function cloneDraft(base, newName, { empty = false } = {}) {
 
     const metaPath = path.join(dst, 'draft_meta_info.json');
     if (fs.existsSync(metaPath)) {
-      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      // lossless: the tm_draft_cloud_* int64 ids are copied exactly, not rounded
+      const meta = parseJson(fs.readFileSync(metaPath, 'utf8'));
       const nowUs = Date.now() * 1000;
       meta.draft_name = newName;
       meta.draft_id = uid();
@@ -422,6 +450,7 @@ export function cloneDraft(base, newName, { empty = false } = {}) {
 }
 
 function hexToRgb(hex) { const h = hex.replace('#', ''); return [parseInt(h.slice(0, 2), 16) / 255, parseInt(h.slice(2, 4), 16) / 255, parseInt(h.slice(4, 6), 16) / 255]; }
-function deepMerge(t, s) { for (const k of Object.keys(s)) { if (s[k] && typeof s[k] === 'object' && !Array.isArray(s[k]) && t[k] && typeof t[k] === 'object') deepMerge(t[k], s[k]); else t[k] = s[k]; } return t; }
+// a lossless big integer (JSON.rawJSON) is a leaf value: a patch replaces it, never merges into it
+function deepMerge(t, s) { for (const k of Object.keys(s)) { if (s[k] && typeof s[k] === 'object' && !Array.isArray(s[k]) && t[k] && typeof t[k] === 'object' && !JSON.isRawJSON(t[k])) deepMerge(t[k], s[k]); else t[k] = s[k]; } return t; }
 
 export const _us = US;

@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "description": "MCP server that lets Claude read and edit CapCut desktop draft projects.",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "bin": {
     "capcut-mcp": "src/server.js"
   },
