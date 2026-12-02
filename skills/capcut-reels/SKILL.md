@@ -34,6 +34,18 @@ edits. `capcut_save` refuses when CapCut is running or the draft's `.locked` fil
 1. **Inspect.** `capcut_list_drafts` to find the draft; `capcut_read_timeline` to see canvas, fps,
    tracks, and every segment (ids, media, start/duration in seconds, layer). Note the segment `id`s
    you'll act on.
+
+   If a result contradicts a recent fix to the server, run `capcut_server_info` first. It shows
+   the git commit and the `src/core.js` hash from a snapshot of the files on disk, captured when
+   the server process started, right after importing its modules. This is not a read of the code
+   in memory; a file written in that brief window would be missed.
+
+   Use the snapshot to identify stale servers:
+   - `coreMatchesCommit: true` means the captured `src/core.js` matches the commit (line endings ignored).
+   - `coreMatchesCommit: false` means the captured file differs from the commit.
+   - `coreMatchesCommit: null` means a comparison was not possible.
+   - `currentDisk.matchesLoaded: false` means files changed after the snapshot. If `src/core.js`
+     changed, restart the server to load the current code.
 2. **Start from a known-good base.** For a fresh build, `capcut_clone_draft` (optionally `empty:true`)
    rather than authoring JSON from scratch — cloning is the only reliable way to get valid CapCut
    structure. To edit in place, just operate on the existing draft.

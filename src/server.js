@@ -7,6 +7,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { cloneDraft, listDrafts, DRAFTS_DIR } from './core.js';
 import { SessionStore } from './session.js';
+import { serverInfo } from './server-info.js';
 
 const US = 1e6;
 const sessions = new SessionStore();          // name -> live CapCutDraft (unsaved edits)
@@ -31,6 +32,9 @@ const optsFrom = a => ({ atUs: sec(a.atSec), durUs: sec(a.durSec), srcStartUs: s
   rotation: a.rotation, opacity: a.opacity, volume: a.volume, speed: a.speed });
 
 const s = new McpServer({ name: 'capcut', version: '0.1.0' });
+
+s.tool('capcut_server_info', 'Identify which code this MCP server process started with. Returns pid, processStartedAt, the git commit/branch and loaded* SHA-256 hashes of src/core.js (and the other src modules). loaded* is a snapshot of the files read from disk when the process STARTED, right after its modules were imported; it is not read from the code in Node\'s memory, and a file written in the small window between the import and the snapshot would not be reflected. Node does not reload modules, so the snapshot is the reference for spotting a stale server whose files changed later (those edits need a restart). loadedCoreSha256 is the raw file; loadedCoreNormalizedSha256 is the same with CRLF turned into LF, compared with src/core.js from the commit (commitCoreNormalizedSha256): coreMatchesCommit is true only if they are equal (null if it could not be compared). currentDisk re-reads the files now; matchesLoaded:false / warning means this process is stale. Read-only: never opens a session or touches drafts.',
+  {}, wrap(async () => serverInfo()));
 
 s.tool('capcut_list_drafts', `List CapCut drafts in ${DRAFTS_DIR} with duration and lock status.`, {}, wrap(async () => ({ draftsDir: DRAFTS_DIR, drafts: listDrafts() })));
 

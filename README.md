@@ -64,6 +64,12 @@ All times at the tool boundary are in **seconds** (converted to CapCut's microse
 | `capcut_raw_patch` | advanced deep-merge escape hatch for undocumented ops |
 | `capcut_validate` | overlaps, duplicate ids, missing media — on the active session (same state as `read_timeline source:"session"`), else on disk; result includes `source`, `sessionActive`, `dirty` |
 | `capcut_save` / `capcut_discard` | persist / drop the session |
+| `capcut_server_info` | identifies which code this server process started with: `pid`, `processStartedAt`, `loadedGit` (`commit`, `branch`, `srcMatchesCommit`), `loadedCoreSha256` / `loadedCoreNormalizedSha256` (SHA-256 of `src/core.js`, raw and with CRLF→LF), `commitCoreNormalizedSha256` (the same file from `git show <commit>`, normalized) and `coreMatchesCommit`, a snapshot of the files on disk captured **at startup**; plus `currentDisk` (hashes and git re-read now) with `matchesLoaded` / `changedSinceLoad` and a `warning` when the process is stale. Read-only |
+
+### Is the server running the current code?
+Node loads the server's modules once, when the process starts. Editing or committing `src/` does **not** change a server that is already running — it keeps the code it loaded until the MCP client restarts it (for Claude Desktop/Claude Code, restart the app or the session). Tests run the code on disk, so they can pass while a running server still behaves the old way. `capcut_server_info` tells the two apart. `loaded*` is a snapshot of the `src/` files that the process reads from disk when it starts, right after importing its modules; it is the reference for spotting a stale server. It is not a read of the code in Node's memory: in theory, a file written in the small window between the import and the snapshot would not be reflected. `currentDisk` is read at call time, only for comparison. If `currentDisk.matchesLoaded` is `false`, restart the server before trusting a test of the new code. Several clients can each run their own server process, so check the `pid` too.
+
+To tie the running code to a commit, use `coreMatchesCommit`, not the raw hash. On Windows, git's `core.autocrlf` checks files out with CRLF while the commit stores LF, so `loadedCoreSha256` (the bytes as read) never equals a hash of `git show <commit>:src/core.js`. `loadedCoreNormalizedSha256` turns CRLF into LF first and is compared with `commitCoreNormalizedSha256`, normalized the same way. `coreMatchesCommit` is `true` only when the two are equal, `false` when the loaded file had uncommitted changes, and `null` when there was nothing to compare with (no git, or the file isn't in the commit).
 
 ## Companion skill
 A Claude **skill** ships in [`skills/capcut-reels/`](skills/capcut-reels/SKILL.md). It teaches Claude the full production pipeline these tools were built for — record → captions (WhisperFlow) → motion graphics (HyperFrames) → probe/render (ffprobe/ffmpeg) → assemble & caption the CapCut draft via this MCP. Copy the `capcut-reels` folder into your Claude skills directory to install it.
@@ -82,6 +88,8 @@ A Claude **skill** ships in [`skills/capcut-reels/`](skills/capcut-reels/SKILL.m
 ## Architecture
 - `src/core.js` — pure engine (`CapCutDraft` class + `cloneDraft`/`listDrafts`). Testable without MCP.
 - `src/server.js` — thin MCP stdio server; declares the tools and calls the core.
+- `src/session.js` — in-memory editing sessions (one live draft per name until save/discard).
+- `src/server-info.js` — snapshot of the `src/` files taken at startup (hashes, git commit/branch, start time) behind `capcut_server_info`.
 
 ## License & credits
 MIT © 2026 [James Aldrin Boncales](https://jmsldrn.com). Contributions and issues welcome. If this saves you time, a link back to [jmsldrn.com](https://jmsldrn.com) is appreciated — not required.
