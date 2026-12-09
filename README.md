@@ -54,7 +54,7 @@ All times at the tool boundary are in **seconds** (converted to CapCut's microse
 | `capcut_read_timeline` | full read: canvas, fps, tracks, every segment. `source: "disk"` (default) = saved file; `source: "session"` = unsaved in-memory edits (never opens a session; says so if there is none). Result includes `source`, `sessionActive`, `dirty` |
 | `capcut_clone_draft` | copy a draft (optionally emptied) for a fresh build |
 | `capcut_add_video / _image / _audio` | place media at a time on a track; returns `segmentId`, `endUs`, `trackIndex`, `trackId`, `newTrack` |
-| `capcut_add_text` | text overlay (needs a text template draft) |
+| `capcut_add_text` | text overlay (needs a text template draft). Without `trackIndex` it uses the first text track free over the whole range; it never creates a track and errors if none is free — add one with `capcut_add_track` |
 | `capcut_add_track` | new video/audio/text/sticker track |
 | `capcut_move_segment` | change start time / track |
 | `capcut_trim_segment` | change start / duration / source in-point |

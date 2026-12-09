@@ -96,7 +96,15 @@ test('two overlapping audio clips with the same render_index are not an issue (a
 test('adding a subtitle text (TESTE at 6.6 s for 2.5 s) over a 1125-like timeline adds no issues', () => {
   const d = new CapCutDraft(writeDraft('add-text', like1125()));
   const beforeV = d.validate();
+  // the timeline has no text track: add_text no longer makes one by itself
+  assert.throws(() => d.addText('TESTE', { textType: 'subtitle', atUs: Math.round(6.6 * US), durUs: Math.round(2.5 * US) }),
+    /draft "add-text" has no text track\. Add one first with capcut_add_track/);
+  assert.equal(d.content.tracks.length, 2);
+  assert.equal(d.content.materials.texts.length, 0, 'the rejected call added no material');
+  const ti = d.addTrack('text'); // what capcut_add_track does
   const r = d.addText('TESTE', { textType: 'subtitle', atUs: Math.round(6.6 * US), durUs: Math.round(2.5 * US) });
+  assert.equal(r.trackIndex, ti);
+  assert.equal(r.newTrack, false);
   const afterV = d.validate();
   assert.deepEqual(afterV.issues, beforeV.issues);
   assert.equal(afterV.ok, true);

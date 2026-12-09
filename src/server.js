@@ -58,11 +58,12 @@ s.tool('capcut_add_audio', 'Add an audio clip at a time on a track. Like the oth
   { draft: z.string(), file: z.string(), ...placeOpts },
   wrap(async (a) => get(a.draft).addAudio(a.file, optsFrom(a))));
 
-s.tool('capcut_add_text', 'Add a text overlay, cloned from an existing text of the chosen type (keeps its font, shadow, stroke and animations). Requires a text template (a draft with a text layer; see CAPCUT_TEMPLATE_DRAFT).',
+s.tool('capcut_add_text', 'Add a text overlay, cloned from an existing text of the chosen type (keeps its font, shadow, stroke and animations). Requires a text template (a draft with a text layer; see CAPCUT_TEMPLATE_DRAFT). Unlike the media add_* tools it never creates a track: without trackIndex it uses the first text track free over [atSec, atSec+durSec] (durSec defaults to 3), and errors if none is free or the draft has no text track (add one with capcut_add_track first). Returns segmentId, endUs, trackIndex, trackId, trackType, newTrack.',
   { draft: z.string(), text: z.string(), atSec: z.number(), durSec: z.number().optional(),
     textType: z.enum(['text', 'subtitle']).optional().describe('template kind: "text" (free text) or "subtitle" (caption). Default: text, else subtitle'),
     fontSize: z.number().optional(), color: z.string().optional().describe('hex e.g. #ffffff'),
-    posX: z.number().optional(), posY: z.number().optional(), trackIndex: z.number().int().optional() },
+    posX: z.number().optional(), posY: z.number().optional(),
+    trackIndex: z.number().int().optional().describe('target text track (index in the tracks list), always honoured even if it overlaps. If omitted: the first text track free over the whole range; no track is ever created') },
   wrap(async (a) => get(a.draft).addText(a.text, { atUs: sec(a.atSec), durUs: sec(a.durSec), textType: a.textType, fontSize: a.fontSize, color: a.color, posX: a.posX, posY: a.posY, trackIndex: a.trackIndex })));
 
 s.tool('capcut_add_track', 'Add a new track (video | audio | text | sticker).',

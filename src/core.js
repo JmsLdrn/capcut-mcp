@@ -163,8 +163,9 @@ export class CapCutDraft {
   // An explicit trackIndex/trackId is always honoured. Otherwise, when the time range [startUs, startUs+durUs)
   // is given, pick the first track of `type` with nothing in that range (segments that merely touch it are fine),
   // and make a new track if every one is busy, so an implicit placement never overlaps an existing segment.
-  // Without a range, fall back to the first track of `type`.
-  _resolveTrack(opts, type, startUs, durUs) {
+  // With onAllBusy:'error', no track is ever made: it throws when every track of `type` is busy over the range,
+  // or when there is no track of `type` at all. Without a range, fall back to the first track of `type`.
+  _resolveTrack(opts, type, startUs, durUs, { onAllBusy = 'create' } = {}) {
     if (opts.trackIndex != null) { const tr = this.content.tracks[opts.trackIndex]; if (!tr) throw new Error(`no track at index ${opts.trackIndex}`); return tr; }
     if (opts.trackId) { const tr = this.content.tracks.find(t => t.id === opts.trackId); if (!tr) throw new Error(`no track ${opts.trackId}`); return tr; }
     const hasRange = startUs != null && durUs != null;
@@ -173,6 +174,12 @@ export class CapCutDraft {
       return a < startUs + durUs && startUs < b;
     });
     const tr = this.content.tracks.find(t => t.type === type && free(t)); if (tr) return tr;
+    const busy = this.content.tracks.map((t, i) => t.type === type ? i : -1).filter(i => i >= 0);
+    if (onAllBusy === 'error') {
+      if (!busy.length) throw new Error(`draft "${this.name}" has no ${type} track. Add one first with capcut_add_track (type: "${type}"), then pass its trackIndex or call again.`);
+      const s = us => +(us / US).toFixed(3);
+      throw new Error(`no ${type} track is free from ${s(startUs)}s to ${s(startUs + durUs)}s (busy: track${busy.length > 1 ? 's' : ''} ${busy.join(', ')}). Pass trackIndex to choose a track, pick another time, or add a ${type} track first with capcut_add_track.`);
+    }
     return this.content.tracks[this.addTrack(type)];
   }
 
@@ -236,8 +243,10 @@ export class CapCutDraft {
       if (opts.textType) throw new Error(`no "${opts.textType}" text template in draft "${this.name}" or template draft "${TEMPLATE_DRAFT}". Available text types: ${available.join(', ') || 'none'}.`);
       throw new Error('no text template found. Set CAPCUT_TEMPLATE_DRAFT to a draft that contains a text layer.');
     }
+    // resolve the track over the whole [at, at+dur) range before touching materials, so a rejected call leaves no orphans
+    const at = opts.atUs || 0, dur = opts.durUs || 3 * US;
     const tracksBefore = this.content.tracks.length;
-    const track = this._resolveTrack(opts, 'text');
+    const track = this._resolveTrack(opts, 'text', at, dur, { onAllBusy: 'error' });
     if (track.type !== 'text') throw new Error(`track ${this.content.tracks.indexOf(track)} is a ${track.type} track; text can only go on a text track`);
     const mat = cloneJson(tpl.mat); mat.id = uid();
     try {
@@ -263,7 +272,6 @@ export class CapCutDraft {
     this._mats('texts').push(mat);
     const refs = tpl.refs.map(({ k, m }) => { const c = cloneJson(m); c.id = uid(); this._mats(k).push(c); return c.id; });
     const seg = cloneJson(tpl.seg); seg.id = uid(); seg.material_id = mat.id; seg.extra_material_refs = refs;
-    const at = opts.atUs || 0, dur = opts.durUs || 3 * US;
     seg.target_timerange = { start: at, duration: dur };
     seg.source_timerange = { start: 0, duration: dur };
     this._applyProps(seg, opts);
