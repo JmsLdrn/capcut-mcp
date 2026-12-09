@@ -7,3 +7,4 @@ Thumbs.db
 *.mcpbak
 *.tmp
 *.locked
+.backup/
